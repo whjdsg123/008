@@ -3,15 +3,18 @@ from django.contrib.auth.decorators import login_required
 from django.contrib import messages
 from django.utils import timezone
 from django.db.models import Q, Count, Sum
+from django.http import HttpResponse
 from datetime import date, timedelta
+import io
 from .models import (
     Lead, Customer, Contact, FollowUp, Contract, ServiceTicket,
     Source, Industry
 )
 from .forms import (
-    LeadForm, CustomerForm, ContactForm, FollowUpForm,
+    LeadForm, LeadImportForm, CustomerForm, ContactForm, FollowUpForm,
     ContractForm, ServiceTicketForm
 )
+from .import_utils import LeadImporter
 
 
 @login_required
@@ -183,8 +186,81 @@ def lead_convert(request, pk):
 
 @login_required
 def lead_import(request):
-    context = {}
+    if request.method == 'POST':
+        if 'download_template' in request.POST:
+            return _download_import_template(request)
+        
+        form = LeadImportForm(request.POST, request.FILES)
+        if form.is_valid():
+            file = form.cleaned_data['file']
+            update_existing = form.cleaned_data.get('update_existing', True)
+            
+            file_ext = file.name.split('.')[-1].lower()
+            file_content = file.read()
+            
+            importer = LeadImporter(request=request)
+            
+            try:
+                if file_ext in ['xlsx', 'xls']:
+                    result = importer.import_from_excel(file_content)
+                elif file_ext == 'csv':
+                    result = importer.import_from_csv(file_content)
+                else:
+                    messages.error(request, '不支持的文件格式')
+                    return redirect('crm:lead_import')
+                
+                if result['errors']:
+                    for error in result['errors'][:10]:
+                        messages.error(request, error)
+                    if len(result['errors']) > 10:
+                        messages.warning(request, f'... 还有 {len(result["errors"]) - 10} 条错误')
+                
+                if result['warnings']:
+                    for warning in result['warnings'][:5]:
+                        messages.warning(request, warning)
+                
+                success_msg = []
+                if result['imported_count'] > 0:
+                    success_msg.append(f'新增 {result["imported_count"]} 条线索')
+                if result['updated_count'] > 0:
+                    success_msg.append(f'更新 {result["updated_count"]} 条线索')
+                if result['skipped_count'] > 0:
+                    success_msg.append(f'跳过 {result["skipped_count"]} 条')
+                
+                if success_msg:
+                    messages.success(request, '导入完成：' + '，'.join(success_msg))
+                
+                return redirect('crm:lead_list')
+                
+            except Exception as e:
+                messages.error(request, f'导入失败：{str(e)}')
+                return redirect('crm:lead_import')
+    else:
+        form = LeadImportForm()
+    
+    context = {
+        'form': form,
+        'template_fields': LeadImporter.get_import_template(),
+    }
     return render(request, 'crm/lead_import.html', context)
+
+
+def _download_import_template(request):
+    wb = LeadImporter.generate_template_excel()
+    if wb is None:
+        messages.error(request, '请先安装 openpyxl 库以支持Excel模板下载')
+        return redirect('crm:lead_import')
+    
+    output = io.BytesIO()
+    wb.save(output)
+    output.seek(0)
+    
+    response = HttpResponse(
+        output,
+        content_type='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+    )
+    response['Content-Disposition'] = 'attachment; filename=线索导入模板.xlsx'
+    return response
 
 
 @login_required

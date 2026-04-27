@@ -1,7 +1,33 @@
 from django import forms
+from django.db import models
 from .models import (
     Lead, Customer, Contact, FollowUp, Contract, ServiceTicket
 )
+
+
+class LeadImportForm(forms.Form):
+    file = forms.FileField(
+        label='选择文件',
+        help_text='支持 .xlsx, .xls, .csv 格式文件',
+        widget=forms.ClearableFileInput(attrs={
+            'class': 'form-control',
+            'accept': '.xlsx,.xls,.csv'
+        })
+    )
+    update_existing = forms.BooleanField(
+        label='更新已存在的记录',
+        help_text='如果找到同名且电话/手机号匹配的记录，是否更新？',
+        required=False,
+        initial=True
+    )
+    
+    def clean_file(self):
+        file = self.cleaned_data.get('file')
+        if file:
+            ext = file.name.split('.')[-1].lower()
+            if ext not in ['xlsx', 'xls', 'csv']:
+                raise forms.ValidationError('不支持的文件格式，请上传 .xlsx, .xls, 或 .csv 文件')
+        return file
 
 
 class LeadForm(forms.ModelForm):
